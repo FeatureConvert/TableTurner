@@ -350,15 +350,46 @@ def read_record_info(ws):
 EXAMPLE_FILL = "E2EFDA"   # the template's green example-row fill
 
 
-def is_example_row(ws, row):
-    """True for the template's sample rows (green fill, italic), which are
-    there to show the format and must not be converted as real features."""
+# The template's sample rows: (Feature Key, Start, End, Gene #, Product, Note).
+EXAMPLE_ROW_VALUES = {
+    ("CDS", "39", "974", "1", "tailspike protein", "similar to gp52 in HRP29"),
+    ("CDS", "1175", "1408", "2", "tail length tape-measure protein", "similar to Escherichia phage vB_Eco_F22"),
+    ("CDS", "1393", "1653", "3", "putative holin", "similar to Escherichia phage IME11"),
+    ("tRNA", "26894", "26821", "", "tRNA-Ile", "predicted by tRNAscan-SE"),
+}
+_EXAMPLE_COLUMNS = ("Feature Key", "Start", "End", "Gene #", "Product", "Note")
+
+
+def _sample_text(v):
+    if v is None:
+        return ""
+    if isinstance(v, float) and v.is_integer():
+        v = int(v)
+    return str(v).strip()
+
+
+def has_example_style(ws, row):
+    """True if any cell in the row has the template's green-italic styling."""
     for cell in ws[row]:
         if cell.value is not None and cell.font is not None and cell.font.i \
                 and cell.fill is not None and cell.fill.fill_type == "solid" \
                 and str(cell.fill.fgColor.rgb or "").upper().endswith(EXAMPLE_FILL):
             return True
     return False
+
+
+def is_example_row(ws, row, headers):
+    """True only for the template's sample rows: green-italic styling AND
+    values still equal to one of the template's sample rows. Real data typed
+    over a sample row keeps the styling but must still be converted.
+    `headers` maps header text to column number."""
+    if not has_example_style(ws, row):
+        return False
+    vals = []
+    for name in _EXAMPLE_COLUMNS:
+        col = headers.get(name)
+        vals.append("" if col is None else _sample_text(ws.cell(row=row, column=col).value))
+    return tuple(vals) in EXAMPLE_ROW_VALUES
 
 
 def read_features(ws, warnings=None):
@@ -387,11 +418,14 @@ def read_features(ws, warnings=None):
         fkey = get(r, "Feature Key")
         if not fkey or str(fkey).strip() == "":
             continue
-        if is_example_row(ws, r):
+        if is_example_row(ws, r, headers):
             if warnings is not None:
                 warnings.append(f"Row {r}: template example row (green italics) skipped - not converted. "
                                 f"Delete it, or clear its formatting if it is a real feature.")
             continue
+        if warnings is not None and has_example_style(ws, r):
+            warnings.append(f"Row {r}: green-italic example formatting but the values were changed - "
+                            f"converted as a real feature. Clear the formatting to silence this.")
         note_val = get(r, "Note")
         if isinstance(note_val, str) and note_val.strip().lower().startswith("example row"):
             note_val = ""

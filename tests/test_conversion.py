@@ -388,11 +388,12 @@ def _mark_example(path, row):
 @pytest.mark.parametrize("module", [ft, gb])
 def test_example_rows_are_skipped_with_warning(tmp_path, module):
     xlsx = tmp_path / "in.xlsx"
-    make_workbook(xlsx, [feature("CDS", 1, 21, gene=1, product="example prot"),
+    make_workbook(xlsx, [feature("CDS", 39, 974, gene=1, product="tailspike protein",
+                                 note="similar to gp52 in HRP29"),
                          feature("CDS", 22, 42, gene=2, product="real prot")])
     _mark_example(xlsx, 3)
     text, warnings = module.convert(str(xlsx), str(tmp_path / "out.txt"))
-    assert "example prot" not in text and "real prot" in text
+    assert "tailspike protein" not in text and "real prot" in text
     assert any("example row" in w and "Row 3" in w for w in warnings)
     assert not any("Row 4" in w and "example" in w for w in warnings)
 
@@ -418,3 +419,15 @@ def test_feature_table_writes_gene_above_trna_and_rrna_with_gene_number(tmp_path
     assert lines[i + 2] == "30\t50\ttRNA"
     assert "52\t60\tgene" in lines
     assert "61\t65\tgene" not in lines
+
+
+# --- Template example rows vs real data typed over them ---------------------
+
+@pytest.mark.parametrize("module", [ft, gb])
+def test_real_data_typed_over_example_row_is_converted_with_warning(tmp_path, module):
+    xlsx = tmp_path / "in.xlsx"
+    make_workbook(xlsx, [feature("CDS", 1, 21, gene=1, product="my real protein")])
+    _mark_example(xlsx, 3)
+    text, warnings = module.convert(str(xlsx), str(tmp_path / "out.txt"))
+    assert "my real protein" in text
+    assert any("Row 3" in w and "values were changed" in w for w in warnings)

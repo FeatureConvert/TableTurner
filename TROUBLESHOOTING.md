@@ -29,6 +29,12 @@ Fill in the Product column for that row before submitting - NCBI's BankIt will r
 **`... has no Gene # - gene feature written without a locus_tag`**
 That CDS/gene row has no Gene # filled in, so the auto-generated paired `gene` feature has no `locus_tag`. Add a Gene # if this feature should have one, or ignore the warning if that's intentional.
 
+**`Gene # '...' is not a whole number - no locus_tag or gp label written for this row`**
+The Gene # cell holds something other than a plain number (for example `12a` or `12.5`). The locus_tag is built from it, so the row is written without one rather than guessing. Change it to a whole number if the feature should have a locus_tag.
+
+**`transl_table N is not supported for /translation (only 1 and 11) - /translation left out`**
+The .gb converter only knows the standard codon assignments shared by tables 1 and 11. Other tables change what some codons mean (table 4 reads TGA as Trp, not stop), so rather than write a wrong protein it leaves `/translation` out. The `/transl_table` qualifier is still written, and NCBI computes the translation itself on submission.
+
 **`location X..Y is out of range for a N-bp sequence`**
 The Start/End for that row falls outside 1..N, where N is the total length of whatever you entered on the Sequence sheet. Usually means either a coordinate typo or the Sequence sheet is missing some chunks (see below).
 
@@ -39,6 +45,9 @@ Something other than standard IUPAC nucleotide codes showed up in the Sequence s
 A cell (usually Note or Product) had a literal tab or line break in it, which would corrupt the tab-delimited feature table format. The script already fixed it for you; just an FYI.
 
 ## Data-entry gotchas
+
+**Collection Date turned into a date by Excel**
+Typing `15-Jun-2025` into the Collection Date cell makes Excel store a real date. The .gb converter now writes it back as `15-Jun-2025` (or `Jun-2025` if the cell is formatted to show only month and year), which is the form GenBank expects.
 
 **Long sequences split across multiple cells**
 Excel caps a single cell at ~32,767 characters, which real genomes (like Moonfish's 69,166 bp) exceed. Split the sequence across multiple cells in column A of the Sequence sheet, one chunk per cell, in order, starting at row 2 - the scripts concatenate them automatically. Don't try to cram the whole thing into one cell.

@@ -41,6 +41,7 @@ Notes on conventions implemented, matching this lab's protocol:
 """
 import sys
 import re
+import datetime
 from openpyxl import load_workbook
 
 VALID_FEATURE_KEYS = {"gene", "CDS", "tRNA", "rRNA", "misc_feature"}
@@ -53,6 +54,46 @@ class ConversionError(Exception):
 
 def warn(msg, warnings):
     warnings.append(msg)
+
+
+def format_cell_value(cell):
+    """Text for a Record Info value cell. Excel turns a date typed into a
+    General cell (e.g. 15-Jun-2025, the template's own example) into a real
+    date, which openpyxl returns as a datetime; str() of that gives
+    "2025-06-15 00:00:00", which GenBank rejects as a collection_date. Write
+    dates the way GenBank expects instead, keeping only the parts the cell's
+    display format shows (a "mmm-yy" cell is a month, not a day)."""
+    value = cell.value
+    if value is None:
+        return ""
+    if isinstance(value, (datetime.datetime, datetime.date)):
+        fmt = (cell.number_format or "").lower()
+        fmt = re.sub(r'"[^"]*"|\[[^\]]*\]', "", fmt)
+        has_day = "d" in fmt or fmt in ("", "general")
+        has_month = "m" in fmt or has_day
+        if has_day:
+            return value.strftime("%d-%b-%Y")
+        if has_month:
+            return value.strftime("%b-%Y")
+        return value.strftime("%Y")
+    return str(value).strip()
+
+
+def parse_gene_number(gene_num, row, warnings):
+    """Whole-number Gene # -> int; blank -> None. Anything else (e.g. "12a",
+    12.5) gets a warning and no locus_tag, instead of a crash or a silently
+    truncated, possibly duplicate, locus_tag."""
+    if gene_num in ("", None):
+        return None
+    try:
+        n = float(gene_num)
+    except (TypeError, ValueError):
+        n = None
+    if n is None or n != int(n):
+        warn(f"Row {row}: Gene # '{gene_num}' is not a whole number — no locus_tag or gp label written "
+             f"for this row.", warnings)
+        return None
+    return int(n)
 
 
 def read_sequence_length(wb, warnings):
@@ -87,9 +128,7 @@ def read_record_info(ws):
         if label_cell.value is None:
             continue
         label = str(label_cell.value).replace("*", "").strip()
-        value = value_cell.value
-        value = "" if value is None else str(value).strip()
-        data[label] = value
+        data[label] = format_cell_value(value_cell)
     return data
 
 
@@ -226,16 +265,16 @@ def build_feature_table(record, features, seq_length, warnings):
             except (TypeError, ValueError):
                 pass
 
-        gene_num = feat["gene_num"]
-        locus_tag = f"{name}_gp{int(float(gene_num))}" if gene_num not in ("", None) else None
-        gp_label = f"gp{int(float(gene_num))}" if gene_num not in ("", None) else None
+        gene_n = parse_gene_number(feat["gene_num"], feat["row"], warnings)
+        locus_tag = f"{name}_gp{gene_n}" if gene_n is not None else None
+        gp_label = f"gp{gene_n}" if gene_n is not None else None
 
         if key == "CDS":
             # paired gene feature first
             lines.append(f"{s}\t{e}\tgene")
             if locus_tag:
                 lines.append(ql("locus_tag", locus_tag))
-            else:
+            elif feat["gene_num"] in ("", None):
                 warn(f"Row {feat['row']}: CDS has no Gene # — gene feature written without a locus_tag.", warnings)
 
             lines.append(f"{s}\t{e}\tCDS")
@@ -290,7 +329,7 @@ def convert(xlsx_path, out_path):
 
     text = build_feature_table(record, features, seq_length, warnings)
 
-    with open(out_path, "w", newline="\n") as f:
+    with open(out_path, "w", newline="\n", encoding="utf-8") as f:
         f.write(text)
 
     return text, warnings

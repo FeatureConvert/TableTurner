@@ -335,6 +335,10 @@ for _ in range(40):
     r += 1
 
 last_row = r - 1
+# Dropdowns reach well past the shaded rows: a real genome has far more
+# features than the 40 blank rows (the Moonfish example has 85), and rows
+# typed below the shading should still get the same lists.
+dv_last_row = max(last_row, 5000)
 
 dv_feat = DataValidation(type="list", formula1="=FeatureKeyList", allow_blank=True, showDropDown=False)
 dv_transl = DataValidation(type="list", formula1="=TranslTableList", allow_blank=True, showDropDown=False)
@@ -344,11 +348,11 @@ dv_yn3 = DataValidation(type="list", formula1="=YNList", allow_blank=True, showD
 for dv in (dv_feat, dv_transl, dv_codon, dv_yn5, dv_yn3):
     fs.add_data_validation(dv)
 
-dv_feat.add(f"A3:A{last_row}")
-dv_transl.add(f"F3:F{last_row}")
-dv_codon.add(f"G3:G{last_row}")
-dv_yn5.add(f"L3:L{last_row}")
-dv_yn3.add(f"M3:M{last_row}")
+dv_feat.add(f"A3:A{dv_last_row}")
+dv_transl.add(f"F3:F{dv_last_row}")
+dv_codon.add(f"G3:G{dv_last_row}")
+dv_yn5.add(f"L3:L{dv_last_row}")
+dv_yn3.add(f"M3:M{dv_last_row}")
 
 wb.save("GenBank_Annotation_Template.xlsx")
 print("Workbook built: GenBank_Annotation_Template.xlsx")

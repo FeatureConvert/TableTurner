@@ -41,6 +41,7 @@ Notes on conventions implemented, matching this lab's protocol:
 """
 import sys
 import re
+import datetime
 from openpyxl import load_workbook
 
 VALID_FEATURE_KEYS = {"gene", "CDS", "tRNA", "rRNA", "misc_feature"}
@@ -55,6 +56,77 @@ def warn(msg, warnings):
     warnings.append(msg)
 
 
+def format_cell_value(cell):
+    """Text for a Record Info value cell. Excel turns a date typed into a
+    General cell (e.g. 15-Jun-2025, the template's own example) into a real
+    date, which openpyxl returns as a datetime; str() of that gives
+    "2025-06-15 00:00:00", which GenBank rejects as a collection_date. Write
+    dates the way GenBank expects instead, keeping only the parts the cell's
+    display format shows (a "mmm-yy" cell is a month, not a day)."""
+    value = cell.value
+    if value is None:
+        return ""
+    if isinstance(value, (datetime.datetime, datetime.date)):
+        fmt = (cell.number_format or "").lower()
+        fmt = re.sub(r'"[^"]*"|\[[^\]]*\]', "", fmt)
+        has_day = "d" in fmt or fmt in ("", "general")
+        has_month = "m" in fmt or has_day
+        if has_day:
+            return value.strftime("%d-%b-%Y")
+        if has_month:
+            return value.strftime("%b-%Y")
+        return value.strftime("%Y")
+    return str(value).strip()
+
+
+def parse_gene_number(gene_num, row, warnings):
+    """Whole-number Gene # -> int; blank -> None. Anything else (e.g. "12a",
+    12.5) gets a warning and no locus_tag, instead of a crash or a silently
+    truncated, possibly duplicate, locus_tag."""
+    if gene_num in ("", None):
+        return None
+    try:
+        n = float(gene_num)
+    except (TypeError, ValueError):
+        n = None
+    if n is None or n != int(n):
+        warn(f"Row {row}: Gene # '{gene_num}' is not a whole number — no locus_tag or gp label written "
+             f"for this row.", warnings)
+        return None
+    return int(n)
+
+
+def parse_codon_start(value, row, warnings):
+    """Codon Start -> 1, 2 or 3; blank -> 1. Text like "2.0" counts as 2.
+    Anything else gets a warning and 1, the same as xlsx_to_genbank.py."""
+    if value in ("", None):
+        return 1
+    try:
+        n = float(value)
+    except (TypeError, ValueError):
+        n = None
+    if n is None or n != int(n) or int(n) not in (1, 2, 3):
+        warn(f"Row {row}: Codon Start '{value}' is not 1, 2 or 3 — used 1.", warnings)
+        return 1
+    return int(n)
+
+
+def duplicate_gene_numbers(features, keys, warnings):
+    """Warn once per Gene # used on more than one row that gets a locus_tag:
+    NCBI rejects a submission with duplicate locus_tags."""
+    rows_by_num = {}
+    for feat in features:
+        if feat["feature_key"] not in keys:
+            continue
+        n = parse_gene_number(feat.get("gene_num", ""), feat["row"], [])
+        if n is not None:
+            rows_by_num.setdefault(n, []).append(feat["row"])
+    for n, rows in sorted(rows_by_num.items()):
+        if len(rows) > 1:
+            warn(f"Gene # {n} is used on rows {', '.join(str(r) for r in rows)} — each row gets the same "
+                 f"locus_tag, which NCBI rejects. Give each gene its own number.", warnings)
+
+
 def read_sequence_length(wb, warnings):
     """Sequence lives on its own sheet (column A, from row 2 down, one chunk
     per cell) because Excel caps a single cell at ~32,767 characters, which
@@ -65,10 +137,19 @@ def read_sequence_length(wb, warnings):
         return None
     ws = wb["Sequence"]
     chunks = []
+    headers = 0
     for row in ws.iter_rows(min_row=2, min_col=1, max_col=1):
         v = row[0].value
         if v:
-            chunks.append(str(v).strip())
+            for line in str(v).splitlines():
+                if line.strip().startswith(">"):
+                    headers += 1    # a pasted FASTA header is a label, not sequence
+                    continue
+                chunks.append(line.strip())
+    if headers:
+        warn(f"The 'Sequence' sheet has {headers} FASTA header line(s) (starting with '>') — left out of the "
+             f"sequence." + (" This workbook holds one record; the sequences after each header were joined."
+                             if headers > 1 else ""), warnings)
     raw = "".join(chunks)
     if not raw:
         warn("The 'Sequence' sheet is empty — skipping coordinate range checks.", warnings)
@@ -87,9 +168,7 @@ def read_record_info(ws):
         if label_cell.value is None:
             continue
         label = str(label_cell.value).replace("*", "").strip()
-        value = value_cell.value
-        value = "" if value is None else str(value).strip()
-        data[label] = value
+        data[label] = format_cell_value(value_cell)
     return data
 
 
@@ -201,6 +280,11 @@ def qual_line(key, value=None, warnings=None, row=None):
 
 def build_feature_table(record, features, seq_length, warnings):
     name = record.get("Locus/Sequence Name", "") or "SEQ1"
+    if re.search(r"\s", name):
+        warn(f"Locus/Sequence Name '{name}' contains spaces — the >Feature line's sequence ID ends at the "
+             f"first space, and the locus_tags built from it are invalid. Use letters, digits and "
+             f"underscores only.", warnings)
+    duplicate_gene_numbers(features, {"CDS", "gene"}, warnings)
     lines = [f">Feature\t{name}"]
 
     for feat in features:
@@ -226,16 +310,16 @@ def build_feature_table(record, features, seq_length, warnings):
             except (TypeError, ValueError):
                 pass
 
-        gene_num = feat["gene_num"]
-        locus_tag = f"{name}_gp{int(float(gene_num))}" if gene_num not in ("", None) else None
-        gp_label = f"gp{int(float(gene_num))}" if gene_num not in ("", None) else None
+        gene_n = parse_gene_number(feat["gene_num"], feat["row"], warnings)
+        locus_tag = f"{name}_gp{gene_n}" if gene_n is not None else None
+        gp_label = f"gp{gene_n}" if gene_n is not None else None
 
         if key == "CDS":
             # paired gene feature first
             lines.append(f"{s}\t{e}\tgene")
             if locus_tag:
                 lines.append(ql("locus_tag", locus_tag))
-            else:
+            elif feat["gene_num"] in ("", None):
                 warn(f"Row {feat['row']}: CDS has no Gene # — gene feature written without a locus_tag.", warnings)
 
             lines.append(f"{s}\t{e}\tCDS")
@@ -245,7 +329,7 @@ def build_feature_table(record, features, seq_length, warnings):
             if gp_label:
                 lines.append(ql("product", gp_label))
             transl_table = feat["transl_table"] or "11"
-            codon_start = feat["codon_start"] or "1"
+            codon_start = parse_codon_start(feat["codon_start"], feat["row"], warnings)
             lines.append(ql("transl_table", transl_table))
             lines.append(ql("codon_start", codon_start))
             if feat["note"]:
@@ -290,7 +374,7 @@ def convert(xlsx_path, out_path):
 
     text = build_feature_table(record, features, seq_length, warnings)
 
-    with open(out_path, "w", newline="\n") as f:
+    with open(out_path, "w", newline="\n", encoding="utf-8") as f:
         f.write(text)
 
     return text, warnings

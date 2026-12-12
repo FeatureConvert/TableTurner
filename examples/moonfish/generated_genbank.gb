@@ -771,9 +771,9 @@ FEATURES             Location/Qualifiers
                      LVIYHGVRDLLYKRSAKNPAEEGFWPDNIVDMQSISIDMKATPRLTIATKLPRVISAI
                      EGEDINWHIDVAGGKAPFTYKWQFKADTDGAVFADIDSGDNASAATATLTLSNVTAAS
                      AGTYKVIVTDANGTTVEDTSLLAVGYYADTVEE"
-     gene            52934..52934
+     gene            52934
                      /locus_tag="Moonfish_gp54"
-     CDS             52934..52934
+     CDS             52934
                      /locus_tag="Moonfish_gp54"
                      /note="gp54"
                      /codon_start=1

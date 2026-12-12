@@ -35,6 +35,15 @@ QUALIFIER_COL = 22       # 1-based column where location/qualifiers start
 QUAL_INDENT = " " * (QUALIFIER_COL - 1)
 
 VALID_FEATURE_KEYS = {"source", "gene", "CDS", "misc_feature", "rRNA", "tRNA"}
+
+# INSDC qualifiers whose values are written without double quotes, e.g.
+# /anticodon=(pos:34..36,aa:Phe,seq:aaa) or /transl_except=(pos:...,aa:Met).
+# Same list Biopython's GenBank writer uses (Bio.SeqIO.InsdcIO).
+UNQUOTED_QUALIFIERS = {
+    "anticodon", "citation", "codon_start", "compare", "direction", "estimated_length",
+    "mod_base", "number", "rpt_type", "rpt_unit_range", "tag_peptide", "transl_except",
+    "transl_table",
+}
 IUPAC_NT = set("ACGTUNRYSWKMBDHV")
 
 MOL_TYPE_TO_LOCUS = {
@@ -62,6 +71,88 @@ class ConversionError(Exception):
 
 def warn(msg, warnings):
     warnings.append(msg)
+
+
+def format_cell_value(cell):
+    """Text for a Record Info value cell. Excel turns a date typed into a
+    General cell (e.g. 15-Jun-2025, the template's own example) into a real
+    date, which openpyxl returns as a datetime; str() of that gives
+    "2025-06-15 00:00:00", which GenBank rejects as a collection_date. Write
+    dates the way GenBank expects instead, keeping only the parts the cell's
+    display format shows (a "mmm-yy" cell is a month, not a day)."""
+    value = cell.value
+    if value is None:
+        return ""
+    if isinstance(value, (datetime.datetime, datetime.date)):
+        fmt = (cell.number_format or "").lower()
+        fmt = re.sub(r'"[^"]*"|\[[^\]]*\]', "", fmt)
+        has_day = "d" in fmt or fmt in ("", "general")
+        has_month = "m" in fmt or has_day
+        if has_day:
+            return value.strftime("%d-%b-%Y")
+        if has_month:
+            return value.strftime("%b-%Y")
+        return value.strftime("%Y")
+    return str(value).strip()
+
+
+def parse_gene_number(gene_num, row, warnings):
+    """Whole-number Gene # -> int; blank -> None. Anything else (e.g. "12a",
+    12.5) gets a warning and no locus_tag, instead of a crash or a silently
+    truncated, possibly duplicate, locus_tag."""
+    if gene_num in ("", None):
+        return None
+    try:
+        n = float(gene_num)
+    except (TypeError, ValueError):
+        n = None
+    if n is None or n != int(n):
+        warn(f"Row {row}: Gene # '{gene_num}' is not a whole number — no locus_tag or gp label written "
+             f"for this row.", warnings)
+        return None
+    return int(n)
+
+
+def parse_codon_start(value, row, warnings):
+    """Codon Start -> 1, 2 or 3; blank -> 1. Text like "2.0" counts as 2.
+    Anything else gets a warning and 1, so /codon_start and /translation
+    agree (an out-of-range value used to be written as is while the
+    translation fell back to frame 1 or skipped bases)."""
+    if value in ("", None):
+        return 1
+    try:
+        n = float(value)
+    except (TypeError, ValueError):
+        n = None
+    if n is None or n != int(n) or int(n) not in (1, 2, 3):
+        warn(f"Row {row}: Codon Start '{value}' is not 1, 2 or 3 — used 1.", warnings)
+        return 1
+    return int(n)
+
+
+def duplicate_gene_numbers(features, keys, warnings):
+    """Warn once per Gene # used on more than one row that gets a locus_tag:
+    NCBI rejects a submission with duplicate locus_tags."""
+    rows_by_num = {}
+    for feat in features:
+        if feat["feature_key"] not in keys:
+            continue
+        n = parse_gene_number(feat.get("gene_num", ""), feat["row"], [])
+        if n is not None:
+            rows_by_num.setdefault(n, []).append(feat["row"])
+    for n, rows in sorted(rows_by_num.items()):
+        if len(rows) > 1:
+            warn(f"Gene # {n} is used on rows {', '.join(str(r) for r in rows)} — each row gets the same "
+                 f"locus_tag, which NCBI rejects. Give each gene its own number.", warnings)
+
+
+def check_locus_name(name, warnings):
+    if re.search(r"\s", name):
+        warn(f"Locus/Sequence Name '{name}' contains spaces — it breaks the LOCUS line and the locus_tags "
+             f"built from it. Use letters, digits and underscores only.", warnings)
+    if len(name) > 16:
+        warn(f"Locus/Sequence Name '{name}' is longer than 16 characters — the LOCUS line shows only "
+             f"'{name[:16]}' (locus_tags keep the full name).", warnings)
 
 
 def reverse_complement(seq):
@@ -98,7 +189,8 @@ def translate_cds(seq_region, codon_start, warnings, label, partial5=False, tran
     except ValueError:
         codon_start = 1
     start_codons = START_CODONS_BY_TABLE.get(str(transl_table).strip(), START_CODONS_BY_TABLE["11"])
-    trimmed = seq_region[codon_start - 1:]
+    # RNA sequences (mRNA, viral cRNA) carry U; the codon table is in T.
+    trimmed = seq_region[codon_start - 1:].replace("U", "T")
     protein = []
     for i in range(0, len(trimmed) - 2, 3):
         codon = trimmed[i:i + 3]
@@ -141,10 +233,12 @@ def format_locus_line(name, length, mol_type_label, topology, division, date_str
     return line
 
 
-def format_qualifier(key, value, is_translation=False):
+def format_qualifier(key, value, is_translation=False, quoted=True):
     """Return a list of lines (each <= LINE_WIDTH chars) for a /key="value" qualifier."""
     if value is None or value == "":
         tag = f"/{key}"
+    elif not quoted:
+        tag = f"/{key}={value}"
     else:
         # INSDC spec: embedded double quotes in a free-text qualifier value
         # must be escaped by doubling them, e.g. /note="He said ""hi""".
@@ -155,8 +249,10 @@ def format_qualifier(key, value, is_translation=False):
     full_first_avail = LINE_WIDTH - len(QUAL_INDENT)
     if len(tag) <= full_first_avail:
         return [QUAL_INDENT + tag]
-    # word-wrap on spaces, keeping the /key="  intact with the first word
-    wrapped = textwrap.wrap(tag, width=full_first_avail, break_long_words=False,
+    # word-wrap on spaces; a single word longer than a whole line (a URL, a
+    # product with no spaces) is split across lines, as NCBI does, so no
+    # line passes LINE_WIDTH.
+    wrapped = textwrap.wrap(tag, width=full_first_avail, break_long_words=True,
                              break_on_hyphens=False)
     return [QUAL_INDENT + w for w in wrapped]
 
@@ -221,6 +317,9 @@ def build_location(start, end, strand, partial5, partial3):
     """
     s = str(int(start))
     e = str(int(end))
+    if s == e and not partial5 and not partial3:
+        # INSDC writes a single base as "467", not "467..467".
+        return f"complement({s})" if strand == "-" else s
     if strand == "-":
         if partial3:
             s = "<" + s
@@ -244,9 +343,7 @@ def read_record_info(ws):
         if label_cell.value is None:
             continue
         label = str(label_cell.value).replace("*", "").strip()
-        value = value_cell.value
-        value = "" if value is None else str(value).strip()
-        data[label] = value
+        data[label] = format_cell_value(value_cell)
     return data
 
 
@@ -339,10 +436,19 @@ def read_sequence_sheet(wb, warnings):
         raise ConversionError("Workbook has no 'Sequence' sheet.")
     ws = wb["Sequence"]
     chunks = []
+    headers = 0
     for row in ws.iter_rows(min_row=2, min_col=1, max_col=1):
         v = row[0].value
         if v:
-            chunks.append(str(v).strip())
+            for line in str(v).splitlines():
+                if line.strip().startswith(">"):
+                    headers += 1    # a pasted FASTA header is a label, not sequence
+                    continue
+                chunks.append(line.strip())
+    if headers:
+        warn(f"The 'Sequence' sheet has {headers} FASTA header line(s) (starting with '>') — left out of the "
+             f"sequence." + (" This workbook holds one record; the sequences after each header were joined."
+                             if headers > 1 else ""), warnings)
     raw = "".join(chunks)
     if not raw:
         raise ConversionError("The 'Sequence' sheet has no sequence data in column A (starting row 2).")
@@ -369,6 +475,9 @@ def build_genbank(record, features, seq, warnings):
     coll_date = record.get("Collection Date", "")
     country = record.get("Country", "")
     comment = record.get("Comment", "")
+
+    check_locus_name(name, warnings)
+    duplicate_gene_numbers(features, VALID_FEATURE_KEYS - {"source"}, warnings)
 
     length = len(seq)
     today = datetime.date.today().strftime("%d-%b-%Y").upper()
@@ -423,6 +532,7 @@ def build_genbank(record, features, seq, warnings):
             if feat.get("gene_num") in ("", None):
                 warn(f"Row {feat['row']}: CDS has no Gene # — paired gene feature written without a locus_tag.",
                      warnings)
+            gene_feat["gene_num_checked"] = True   # the CDS row itself reports a bad Gene #
             expanded.append(gene_feat)
         expanded.append(feat)
 
@@ -452,16 +562,14 @@ def build_genbank(record, features, seq, warnings):
         if feat["strand"] == "-":
             region = reverse_complement(region)
 
-        gene_num = feat.get("gene_num", "")
         gp_label = None
         locus_tag = None
-        if gene_num not in ("", None):
-            try:
-                n = int(float(gene_num))
+        if key != "source":
+            n = parse_gene_number(feat.get("gene_num", ""), feat["row"],
+                                  [] if feat.get("gene_num_checked") else warnings)
+            if n is not None:
                 locus_tag = f"{name}_gp{n}"
                 gp_label = f"gp{n}"
-            except (TypeError, ValueError):
-                locus_tag = None
 
         quals = []
         if key == "source":
@@ -495,7 +603,7 @@ def build_genbank(record, features, seq, warnings):
                 if note_text:
                     quals.append(("note", note_text))
                 tt = feat["transl_table"] or "11"
-                cs = feat["codon_start"] or "1"
+                cs = parse_codon_start(feat["codon_start"], feat["row"], warnings)
                 if not feat["product"]:
                     warn(f"Row {feat['row']}: CDS has no Product — GenBank/BankIt requires one; "
                          f"add a product before submitting.", warnings)
@@ -511,33 +619,54 @@ def build_genbank(record, features, seq, warnings):
                 if note_text:
                     quals.append(("note", note_text))
             else:
+                # misc_feature allows /product in INSDC, and the feature
+                # table output already writes it, so don't drop it here.
+                if key == "misc_feature" and feat["product"]:
+                    quals.append(("product", feat["product"]))
                 if note_text:
                     quals.append(("note", note_text))
             if feat["db_xref"]:
                 quals.append(("db_xref", feat["db_xref"]))
 
         for extra_k, extra_v in parse_other_qualifiers(feat["other"]):
-            quals.append((extra_k, extra_v))
+            if extra_v not in (None, "") and extra_k in UNQUOTED_QUALIFIERS:
+                quals.append((extra_k, extra_v, True))
+            else:
+                quals.append((extra_k, extra_v))
 
         for q in quals:
             if len(q) == 3 and q[2] is True:
                 k, v, _ = q
-                lines.append(QUAL_INDENT + f"/{k}={v}")
+                lines.extend(format_qualifier(k, v, quoted=False))
             else:
                 k, v = q[0], q[1]
                 lines.extend(format_qualifier(k, v))
 
-        if key == "CDS":
-            protein = translate_cds(region, feat["codon_start"] or 1, warnings, f"Row {feat['row']} CDS",
+        tt_str = str(feat["transl_table"] or "11").strip()
+        try:
+            tt_str = str(int(float(tt_str)))   # 11.0 -> "11"
+        except ValueError:
+            pass
+        if key == "CDS" and tt_str not in START_CODONS_BY_TABLE:
+            # CODON_TABLE is the standard code (tables 1 and 11 share it).
+            # Other tables reassign codons (table 4: TGA = Trp), so a
+            # translation from it would be wrong; leave it out instead.
+            warn(f"Row {feat['row']} CDS: transl_table {tt_str} is not supported for /translation "
+                 f"(only 1 and 11) — /translation left out; NCBI computes it on submission.", warnings)
+        elif key == "CDS":
+            protein = translate_cds(region, parse_codon_start(feat["codon_start"], feat["row"], []),
+                                     warnings, f"Row {feat['row']} CDS",
                                      partial5=feat.get("partial5", False),
-                                     transl_table=feat["transl_table"] or "11")
+                                     transl_table=tt_str)
             if protein:
                 lines.extend(format_qualifier("translation", protein, is_translation=True))
 
     lines.append("ORIGIN")
     for i in range(0, length, 60):
         pos = i + 1
-        chunk = seq[i:i + 60].lower()
+        # GenBank flat files show every molecule, RNA included, in the DNA
+        # alphabet (NCBI mRNA records read "acgt"), so write u as t.
+        chunk = seq[i:i + 60].lower().replace("u", "t")
         groups = [chunk[g:g + 10] for g in range(0, len(chunk), 10)]
         lines.append(f"{pos:>9} " + " ".join(groups))
     lines.append("//")
@@ -559,7 +688,7 @@ def convert(xlsx_path, out_path):
 
     gb_text = build_genbank(record, features, seq, warnings)
 
-    with open(out_path, "w") as f:
+    with open(out_path, "w", encoding="utf-8") as f:
         f.write(gb_text)
 
     return gb_text, warnings

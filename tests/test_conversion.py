@@ -370,3 +370,51 @@ def test_template_dropdowns_reach_past_example_rows():
     for dv in ws.data_validations.dataValidation:
         col = str(dv.sqref)[0]
         assert f"{col}500" in dv.sqref, (dv.formula1, str(dv.sqref))
+
+
+# --- Decisions 2026-12-12 ---------------------------------------------------
+
+def _mark_example(path, row):
+    from openpyxl import load_workbook
+    from openpyxl.styles import Font, PatternFill
+    wb = load_workbook(path)
+    ws = wb["Features"]
+    for c in ws[row]:
+        c.font = Font(italic=True, color="375623")
+        c.fill = PatternFill("solid", fgColor="E2EFDA")
+    wb.save(path)
+
+
+@pytest.mark.parametrize("module", [ft, gb])
+def test_example_rows_are_skipped_with_warning(tmp_path, module):
+    xlsx = tmp_path / "in.xlsx"
+    make_workbook(xlsx, [feature("CDS", 1, 21, gene=1, product="example prot"),
+                         feature("CDS", 22, 42, gene=2, product="real prot")])
+    _mark_example(xlsx, 3)
+    text, warnings = module.convert(str(xlsx), str(tmp_path / "out.txt"))
+    assert "example prot" not in text and "real prot" in text
+    assert any("example row" in w and "Row 3" in w for w in warnings)
+    assert not any("Row 4" in w and "example" in w for w in warnings)
+
+
+def test_feature_table_does_not_write_other_qualifiers(tmp_path):
+    rows = [feature("CDS", 1, 21, gene=1, product="x", other="function=kinase"),
+            feature("tRNA", 30, 50, product="tRNA-Ile", other="anticodon=GAT"),
+            feature("gene", 55, 60, gene=9, other="gene=abc")]
+    text, _ = convert(ft, tmp_path, rows)
+    assert "function" not in text and "anticodon" not in text and "abc" not in text
+    text, _ = convert(gb, tmp_path, rows)
+    assert "/function=" in text
+
+
+def test_feature_table_writes_gene_above_trna_and_rrna_with_gene_number(tmp_path):
+    rows = [feature("tRNA", 30, 50, gene=3, product="tRNA-Ile"),
+            feature("rRNA", 52, 60, gene=4, product="16S"),
+            feature("tRNA", 61, 65, product="tRNA-Ala")]
+    text, _ = convert(ft, tmp_path, rows)
+    lines = text.splitlines()
+    i = lines.index("30\t50\tgene")
+    assert lines[i + 1] == "\t\t\tlocus_tag\tTEST_gp3"
+    assert lines[i + 2] == "30\t50\ttRNA"
+    assert "52\t60\tgene" in lines
+    assert "61\t65\tgene" not in lines

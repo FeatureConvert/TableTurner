@@ -26,6 +26,9 @@ The Start/End coordinates for that CDS row produce a zero-length or nonsensical 
 **`CDS has no Product - BankIt requires one`**
 Fill in the Product column for that row before submitting - NCBI's BankIt will reject a CDS with no product.
 
+**`... template example row (green italics) skipped`**
+Rows styled as the template's examples (green italic text on a green fill) are not converted. Delete them, or if one is a real feature, clear its green fill and italics (or retype it in a yellow row) and convert again.
+
 **`... has no Gene # - gene feature written without a locus_tag`**
 That CDS/gene row has no Gene # filled in, so the auto-generated paired `gene` feature has no `locus_tag`. Add a Gene # if this feature should have one, or ignore the warning if that's intentional.
 

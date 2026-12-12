@@ -347,7 +347,21 @@ def read_record_info(ws):
     return data
 
 
-def read_features(ws):
+EXAMPLE_FILL = "E2EFDA"   # the template's green example-row fill
+
+
+def is_example_row(ws, row):
+    """True for the template's sample rows (green fill, italic), which are
+    there to show the format and must not be converted as real features."""
+    for cell in ws[row]:
+        if cell.value is not None and cell.font is not None and cell.font.i \
+                and cell.fill is not None and cell.fill.fill_type == "solid" \
+                and str(cell.fill.fgColor.rgb or "").upper().endswith(EXAMPLE_FILL):
+            return True
+    return False
+
+
+def read_features(ws, warnings=None):
     """Reads the v2 Features sheet schema (no explicit Strand column — strand
     is inferred from Start/End order; no source rows — source always comes
     from Record Info)."""
@@ -372,6 +386,11 @@ def read_features(ws):
     for r in range(header_row + 1, ws.max_row + 1):
         fkey = get(r, "Feature Key")
         if not fkey or str(fkey).strip() == "":
+            continue
+        if is_example_row(ws, r):
+            if warnings is not None:
+                warnings.append(f"Row {r}: template example row (green italics) skipped - not converted. "
+                                f"Delete it, or clear its formatting if it is a real feature.")
             continue
         note_val = get(r, "Note")
         if isinstance(note_val, str) and note_val.strip().lower().startswith("example row"):
@@ -683,7 +702,7 @@ def convert(xlsx_path, out_path):
         raise ConversionError("Workbook has no 'Features' sheet.")
 
     record = read_record_info(wb["Record Info"])
-    features = read_features(wb["Features"])
+    features = read_features(wb["Features"], warnings)
     seq = read_sequence_sheet(wb, warnings)
 
     gb_text = build_genbank(record, features, seq, warnings)

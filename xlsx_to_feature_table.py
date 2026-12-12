@@ -27,6 +27,9 @@ Notes on conventions implemented, matching this lab's protocol:
   - Every CDS row automatically gets a paired 'gene' feature written above it
     (with a locus_tag, if a Gene # was given) — you do not enter a separate
     gene row for each CDS.
+  - tRNA/rRNA rows with a Gene # also get a 'gene' feature (with the locus_tag)
+    written above them.
+  - 'Other Qualifiers' is gb only and is not written here.
   - CDS features always get transl_table (default 11) and codon_start
     (default 1) qualifiers, matching standard phage annotation practice.
   - Partial features get the standard '<'/'>' markers on the start/end
@@ -172,7 +175,21 @@ def read_record_info(ws):
     return data
 
 
-def read_features(ws):
+EXAMPLE_FILL = "E2EFDA"   # the template's green example-row fill
+
+
+def is_example_row(ws, row):
+    """True for the template's sample rows (green fill, italic), which are
+    there to show the format and must not be converted as real features."""
+    for cell in ws[row]:
+        if cell.value is not None and cell.font is not None and cell.font.i \
+                and cell.fill is not None and cell.fill.fill_type == "solid" \
+                and str(cell.fill.fgColor.rgb or "").upper().endswith(EXAMPLE_FILL):
+            return True
+    return False
+
+
+def read_features(ws, warnings=None):
     header_row = 2
     headers = {}
     for cell in ws[header_row]:
@@ -214,6 +231,11 @@ def read_features(ws):
     for r in range(header_row + 1, ws.max_row + 1):
         fkey = get(r, "feature_key")
         if not fkey or str(fkey).strip() == "":
+            continue
+        if is_example_row(ws, r):
+            if warnings is not None:
+                warnings.append(f"Row {r}: template example row (green italics) skipped - not converted. "
+                                f"Delete it, or clear its formatting if it is a real feature.")
             continue
         note_val = get(r, "note")
         if isinstance(note_val, str) and note_val.strip().lower().startswith("example row"):
@@ -334,8 +356,6 @@ def build_feature_table(record, features, seq_length, warnings):
             lines.append(ql("codon_start", codon_start))
             if feat["note"]:
                 lines.append(ql("note", feat["note"]))
-            for k, v in parse_other_qualifiers(feat["other"]):
-                lines.append(ql(k, v))
 
         elif key == "gene":
             lines.append(f"{s}\t{e}\tgene")
@@ -343,10 +363,11 @@ def build_feature_table(record, features, seq_length, warnings):
                 lines.append(ql("locus_tag", locus_tag))
             if feat["note"]:
                 lines.append(ql("note", feat["note"]))
-            for k, v in parse_other_qualifiers(feat["other"]):
-                lines.append(ql(k, v))
 
         else:  # tRNA, rRNA, misc_feature
+            if locus_tag and key in ("tRNA", "rRNA"):
+                lines.append(f"{s}\t{e}\tgene")
+                lines.append(ql("locus_tag", locus_tag))
             lines.append(f"{s}\t{e}\t{key}")
             if feat["product"]:
                 lines.append(ql("product", feat["product"]))
@@ -354,8 +375,6 @@ def build_feature_table(record, features, seq_length, warnings):
                 warn(f"Row {feat['row']}: {key} has no Product — recommended (e.g. \"tRNA-Ile\").", warnings)
             if feat["note"]:
                 lines.append(ql("note", feat["note"]))
-            for k, v in parse_other_qualifiers(feat["other"]):
-                lines.append(ql(k, v))
 
     return "\n".join(lines) + "\n"
 
@@ -369,7 +388,7 @@ def convert(xlsx_path, out_path):
         raise ConversionError("Workbook has no 'Features' sheet.")
 
     record = read_record_info(wb["Record Info"])
-    features = read_features(wb["Features"])
+    features = read_features(wb["Features"], warnings)
     seq_length = read_sequence_length(wb, warnings)
 
     text = build_feature_table(record, features, seq_length, warnings)

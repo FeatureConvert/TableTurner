@@ -32,8 +32,8 @@ SEQ = "ATG" + "GCT" * 5 + "TGA" + "GGG" * 3 + "TTGAAATGGTAA" + "C" * 20
 
 
 def feature(key, start, end, gene=None, product=None, transl_table=None, note=None,
-            other=None, partial5=None, partial3=None):
-    return [key, start, end, gene, product, transl_table, None, note, None, None, other,
+            other=None, partial5=None, partial3=None, codon_start=None):
+    return [key, start, end, gene, product, transl_table, codon_start, note, None, None, other,
             partial5, partial3]
 
 
@@ -209,3 +209,164 @@ def test_partial_markers_minus_strand(tmp_path):
     assert "<31\t>11\tCDS" in ft_text
     gb_text, _ = convert(gb, tmp_path, rows, seq="C" * 40)
     assert "complement(<11..>31)" in gb_text
+
+
+# --- Long qualifier values stay inside the line width ---------------------
+
+def test_genbank_long_unbroken_value_is_wrapped(tmp_path):
+    url = "https://example.org/" + "a" * 120
+    product = "x" * 70
+    text, _ = convert(gb, tmp_path, [feature("CDS", 1, 21, gene=1, product=product, note=f"see {url}",
+                                             other="transl_except=(pos:" + "1" * 70 + ",aa:Met)")])
+    assert max(len(line) for line in text.splitlines()) <= gb.LINE_WIDTH
+    assert '/product="' + product[:40] in text
+
+
+def test_genbank_long_value_round_trips_in_biopython(tmp_path):
+    SeqIO = pytest.importorskip("Bio.SeqIO")
+    product = "x" * 70
+    convert(gb, tmp_path, [feature("CDS", 1, 21, gene=1, product=product)])
+    record = SeqIO.read(str(tmp_path / "out.txt"), "genbank")
+    cds = [f for f in record.features if f.type == "CDS"][0]
+    assert cds.qualifiers["product"][0].replace(" ", "") == product
+
+
+# --- Duplicate Gene # ------------------------------------------------------
+
+@pytest.mark.parametrize("module", [ft, gb])
+def test_duplicate_gene_number_warns(tmp_path, module):
+    rows = [feature("CDS", 1, 21, gene=3, product="a"), feature("CDS", 22, 45, gene=3, product="b"),
+            feature("CDS", 46, 60, gene=4, product="c")]
+    _, warnings = convert(module, tmp_path, rows)
+    dup = [w for w in warnings if "Gene # 3" in w]
+    assert len(dup) == 1 and "rows 3, 4" in dup[0]
+    assert not any("Gene # 4" in w for w in warnings)
+
+
+@pytest.mark.parametrize("module", [ft, gb])
+def test_distinct_gene_numbers_do_not_warn(tmp_path, module):
+    rows = [feature("CDS", 1, 21, gene=1, product="a"), feature("CDS", 22, 45, gene=2, product="b")]
+    _, warnings = convert(module, tmp_path, rows)
+    assert not any("is used on rows" in w for w in warnings)
+
+
+# --- Locus/Sequence Name ---------------------------------------------------
+
+def test_genbank_long_locus_name_warns(tmp_path):
+    name = "Moonfish_phage_2026"
+    text, warnings = convert(gb, tmp_path, [feature("CDS", 1, 21, gene=1, product="x")],
+                             info={"Locus/Sequence Name *": name})
+    assert text.startswith("LOCUS       " + name[:16] + " ")
+    assert any("longer than 16" in w for w in warnings)
+    assert f'/locus_tag="{name}_gp1"' in text
+
+
+@pytest.mark.parametrize("module", [ft, gb])
+def test_locus_name_with_spaces_warns(tmp_path, module):
+    _, warnings = convert(module, tmp_path, [feature("CDS", 1, 21, gene=1, product="x")],
+                          info={"Locus/Sequence Name *": "Moon fish"})
+    assert any("contains spaces" in w for w in warnings)
+
+
+@pytest.mark.parametrize("module", [ft, gb])
+def test_ordinary_locus_name_does_not_warn(tmp_path, module):
+    _, warnings = convert(module, tmp_path, [feature("CDS", 1, 21, gene=1, product="x")])
+    assert not any("Locus/Sequence Name" in w for w in warnings)
+
+
+# --- Single-base features ------------------------------------------------
+
+def test_genbank_single_base_location(tmp_path):
+    rows = [feature("misc_feature", 5, 5, product="site"), feature("misc_feature", 9, 9, product="site2"),
+            feature("misc_feature", 30, 20, product="range")]
+    rows[1] = feature("misc_feature", 9, 9, product="site2", partial5="Y")
+    text, _ = convert(gb, tmp_path, rows)
+    assert lines_with(text, "misc_feature") == ["misc_feature    5", "misc_feature    <9..9",
+                                                "misc_feature    complement(20..30)"]
+
+
+def test_genbank_single_base_minus_strand_location():
+    assert gb.build_location(7, 7, "-", False, False) == "complement(7)"
+
+
+def test_feature_table_single_base_keeps_both_columns(tmp_path):
+    text, _ = convert(ft, tmp_path, [feature("misc_feature", 5, 5, product="site")])
+    assert "5\t5\tmisc_feature" in text
+
+
+# --- FASTA header pasted into the Sequence sheet ---------------------------
+
+def test_genbank_fasta_header_is_not_sequence(tmp_path):
+    text, warnings = convert(gb, tmp_path, [feature("CDS", 1, 21, gene=1, product="x")],
+                             seq=">TEST some phage, complete genome\n" + SEQ)
+    assert f"{len(SEQ)} bp" in lines_with(text, "LOCUS")[0]
+    assert '/translation="MAAAAA"' in text
+    assert any("FASTA header" in w for w in warnings)
+
+
+def test_feature_table_fasta_header_is_not_counted(tmp_path):
+    _, warnings = convert(ft, tmp_path, [feature("CDS", 1, len(SEQ), gene=1, product="x")],
+                          seq=">TEST\n" + SEQ)
+    assert any("FASTA header" in w for w in warnings)
+    assert not any("out of range" in w for w in warnings)
+
+
+def test_fasta_header_in_its_own_cell(tmp_path):
+    xlsx = tmp_path / "in.xlsx"
+    wb = make_workbook(xlsx, [feature("CDS", 1, 21, gene=1, product="x")], seq=">TEST")
+    wb["Sequence"].append([SEQ])
+    wb.save(xlsx)
+    text, warnings = gb.convert(str(xlsx), str(tmp_path / "out.gb"))
+    assert '/translation="MAAAAA"' in text
+    assert sum("FASTA header" in w for w in warnings) == 1
+
+
+def test_plain_sequence_has_no_fasta_warning(tmp_path):
+    _, warnings = convert(gb, tmp_path, [feature("CDS", 1, 21, gene=1, product="x")])
+    assert not any("FASTA" in w for w in warnings)
+
+
+# --- RNA sequence in ORIGIN ------------------------------------------------
+
+def test_genbank_rna_origin_uses_dna_alphabet(tmp_path):
+    text, _ = convert(gb, tmp_path, [feature("CDS", 1, 21, gene=1, product="x")],
+                      seq=SEQ.replace("T", "U"), info={"Molecule Type *": "mRNA"})
+    origin = text.split("ORIGIN", 1)[1]
+    assert "u" not in origin
+    assert "atggctgctg" in origin
+
+
+# --- Codon Start -----------------------------------------------------------
+
+def test_codon_start_text_with_decimal(tmp_path):
+    seq = "C" + SEQ
+    gb_text, gb_warnings = convert(gb, tmp_path, [feature("CDS", 1, 22, gene=1, product="x", codon_start="2.0")],
+                                   seq=seq)
+    assert "/codon_start=2" in lines_with(gb_text, "codon_start")
+    assert '/translation="MAAAAA"' in gb_text
+    ft_text, ft_warnings = convert(ft, tmp_path, [feature("CDS", 1, 22, gene=1, product="x", codon_start="2.0")],
+                                   seq=seq)
+    assert "\t\t\tcodon_start\t2" in ft_text
+    assert not any("Codon Start" in w for w in gb_warnings + ft_warnings)
+
+
+@pytest.mark.parametrize("bad", [5, "0", "two"])
+def test_codon_start_out_of_range_warns_and_uses_1(tmp_path, bad):
+    gb_text, gb_warnings = convert(gb, tmp_path, [feature("CDS", 1, 21, gene=1, product="x", codon_start=bad)])
+    assert "/codon_start=1" in lines_with(gb_text, "codon_start")
+    assert '/translation="MAAAAA"' in gb_text
+    assert sum("Codon Start" in w for w in gb_warnings) == 1
+    ft_text, ft_warnings = convert(ft, tmp_path, [feature("CDS", 1, 21, gene=1, product="x", codon_start=bad)])
+    assert "\t\t\tcodon_start\t1" in ft_text
+    assert sum("Codon Start" in w for w in ft_warnings) == 1
+
+
+# --- Template dropdowns cover rows past the shaded block -------------------
+
+def test_template_dropdowns_reach_past_example_rows():
+    from openpyxl import load_workbook
+    wb = load_workbook(os.path.join(REPO, "GenBank_Annotation_Template.xlsx"))
+    ws = wb["Features"]
+    for dv in ws.data_validations.dataValidation:
+        col = str(dv.sqref)[0]
+        assert f"{col}500" in dv.sqref, (dv.formula1, str(dv.sqref))

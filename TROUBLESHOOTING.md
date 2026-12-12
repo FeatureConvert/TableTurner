@@ -32,6 +32,18 @@ That CDS/gene row has no Gene # filled in, so the auto-generated paired `gene` f
 **`Gene # '...' is not a whole number - no locus_tag or gp label written for this row`**
 The Gene # cell holds something other than a plain number (for example `12a` or `12.5`). The locus_tag is built from it, so the row is written without one rather than guessing. Change it to a whole number if the feature should have a locus_tag.
 
+**`Gene # N is used on rows ... - each row gets the same locus_tag`**
+Two or more rows share a Gene #, so they would get the same locus_tag, and NCBI rejects duplicate locus_tags. Give each gene its own number.
+
+**`Codon Start '...' is not 1, 2 or 3 - used 1`**
+Codon Start can only be 1, 2 or 3. Anything else (a blank is fine) is replaced with 1 in both outputs, so check that row's reading frame.
+
+**`Locus/Sequence Name '...' contains spaces` / `... is longer than 16 characters`**
+The name is used as the sequence ID and in every locus_tag, so use letters, digits and underscores only. GenBank's LOCUS line has room for 16 characters; a longer name is cut there (the locus_tags keep the full name).
+
+**`The 'Sequence' sheet has N FASTA header line(s) (starting with '>') - left out of the sequence`**
+A line like `>Moonfish complete genome` was pasted with the sequence. The scripts now skip it so your coordinates stay right; you can delete it from the sheet. More than one header means more than one record was pasted, and this template holds one record per workbook.
+
 **`transl_table N is not supported for /translation (only 1 and 11) - /translation left out`**
 The .gb converter only knows the standard codon assignments shared by tables 1 and 11. Other tables change what some codons mean (table 4 reads TGA as Trp, not stop), so rather than write a wrong protein it leaves `/translation` out. The `/transl_table` qualifier is still written, and NCBI computes the translation itself on submission.
 

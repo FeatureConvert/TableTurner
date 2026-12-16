@@ -220,3 +220,11 @@ __marimo__/
 .DS_Store
 .claude/worktrees/
 .venv/
+
+# key files
+*.p8
+*.pem
+*.key
+
+# Local cleanup output and preserved historical artifacts
+.cleanup-logs/

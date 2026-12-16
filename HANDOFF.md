@@ -18,3 +18,12 @@
 - Tests: `pip install openpyxl pytest biopython`, then `python3 -m pytest -q tests` from the repo root (local only, no CI).
 - Next step: review the open findings listed in the pull request (not fixed: they need a decision).
 - Running jobs: none.
+
+## Repository cleanup, 16 Dec 2026
+Goal: one clean main branch with code available from GitHub.
+Done: reconciled prepared instructions and preserved original branch tips in archive tags.
+Retained current v1.1 converter behavior and reconciled prepared instructions/ignore rules. v2.0-wip (broader feature keys, splicing, mat_peptide, RNA editing and multi-segment support) remains preserved in archive tags because it is explicitly held pending scientific review. It is not enabled by this housekeeping task; published example output is unchanged.
+Recovery: docs/REPOSITORY_ARCHIVE_2026-12-16.md.
+Validation: 46 conversion tests passed; runtime source and published example outputs unchanged. Held v2 features remain archived. Independent Opus housekeeping review completed; preservation findings checked against native Git refs.
+Next: resume prior feature work only as authorized. Canonical branch and archive tags are pushed and verified by the cleanup finalizer.
+Running jobs: none started by this cleanup. Ignored logs: .cleanup-logs/.

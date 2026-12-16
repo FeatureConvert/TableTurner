@@ -18,3 +18,5 @@
 - Tests: `pip install openpyxl pytest biopython`, then `python3 -m pytest -q tests` from the repo root (local only, no CI).
 - Next step: review the open findings listed in the pull request (not fixed: they need a decision).
 - Running jobs: none.
+
+- Agents: AGENTS.md has commands and rules for Codex and other non-Claude agents.

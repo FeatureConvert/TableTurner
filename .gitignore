@@ -220,3 +220,8 @@ __marimo__/
 .DS_Store
 .claude/worktrees/
 .venv/
+
+# key files
+*.p8
+*.pem
+*.key

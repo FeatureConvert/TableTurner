@@ -74,6 +74,40 @@ def lines_with(text, needle):
     return [line.strip() for line in text.splitlines() if needle in line]
 
 
+@pytest.mark.parametrize("module", [ft, gb])
+@pytest.mark.parametrize("alias", ["same", "dot", "hardlink", "symlink"])
+def test_output_cannot_overwrite_input_workbook(module, tmp_path, monkeypatch, alias):
+    monkeypatch.chdir(tmp_path)
+    source = tmp_path / "in.xlsx"
+    make_workbook(source, [])
+    original = source.read_bytes()
+    if alias == "same":
+        output = "in.xlsx"
+    elif alias == "dot":
+        output = "./in.xlsx"
+    else:
+        link = tmp_path / "output.xlsx"
+        try:
+            if alias == "hardlink":
+                os.link(source, link)
+            else:
+                link.symlink_to(source)
+        except OSError as exc:
+            pytest.skip(f"{alias} unavailable on this filesystem: {exc}")
+        output = link.name
+
+    with pytest.raises(module.ConversionError, match="refusing to overwrite"):
+        module.convert("in.xlsx", output)
+    assert source.read_bytes() == original
+
+    result = subprocess.run([sys.executable, module.__file__, "in.xlsx", output],
+                            capture_output=True, text=True, check=False)
+    assert result.returncode == 1
+    assert "refusing to overwrite" in result.stdout
+    assert "Traceback" not in result.stderr
+    assert source.read_bytes() == original
+
+
 # --- Gene # that isn't a whole number ------------------------------------
 
 def test_feature_table_non_numeric_gene_number_does_not_crash(tmp_path):

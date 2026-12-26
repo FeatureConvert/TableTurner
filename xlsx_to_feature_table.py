@@ -42,6 +42,7 @@ Notes on conventions implemented, matching this lab's protocol:
     doesn't carry the stray blank-line and missing-tab artifacts sometimes
     seen in hand-edited feature tables.
 """
+import os
 import sys
 import re
 import datetime
@@ -427,6 +428,15 @@ def convert(xlsx_path, out_path):
 
     text = build_feature_table(record, features, seq_length, warnings)
 
+    # Compare file identities, not spellings: aliases and links can name the workbook.
+    try:
+        same_file = os.path.samefile(xlsx_path, out_path)
+    except FileNotFoundError:
+        same_file = False  # A new output file has no identity to compare.
+    if same_file:
+        raise ConversionError(f"refusing to overwrite the input file ({xlsx_path}). "
+                              "Choose a different output file.")
+
     with open(out_path, "w", newline="\n", encoding="utf-8") as f:
         f.write(text)
 
@@ -445,11 +455,6 @@ def main():
         if out_path == xlsx_path + ".tbl.txt":
             # input didn't end in .xlsx at all — still append rather than reuse the input name
             out_path = xlsx_path + ".tbl.txt"
-    if out_path == xlsx_path:
-        print(f"ERROR: refusing to overwrite the input file ({xlsx_path}). "
-              f"Pass an explicit output filename: python3 xlsx_to_feature_table.py {xlsx_path} output.tbl.txt")
-        sys.exit(1)
-
     try:
         text, warnings = convert(xlsx_path, out_path)
     except ConversionError as e:

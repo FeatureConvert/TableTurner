@@ -23,6 +23,7 @@ Column conventions implemented:
   - ORIGIN: sequence in lowercase, 6 groups of 10 bases per line, right-
     justified 9-column position number.
 """
+import os
 import sys
 import re
 import textwrap
@@ -741,6 +742,15 @@ def convert(xlsx_path, out_path):
 
     gb_text = build_genbank(record, features, seq, warnings)
 
+    # Compare file identities, not spellings: aliases and links can name the workbook.
+    try:
+        same_file = os.path.samefile(xlsx_path, out_path)
+    except FileNotFoundError:
+        same_file = False  # A new output file has no identity to compare.
+    if same_file:
+        raise ConversionError(f"refusing to overwrite the input file ({xlsx_path}). "
+                              "Choose a different output file.")
+
     with open(out_path, "w", encoding="utf-8") as f:
         f.write(gb_text)
 
@@ -756,11 +766,6 @@ def main():
         out_path = sys.argv[2]
     else:
         out_path = re.sub(r"\.xlsx$", "", xlsx_path, flags=re.IGNORECASE) + ".gb"
-    if out_path == xlsx_path:
-        print(f"ERROR: refusing to overwrite the input file ({xlsx_path}). "
-              f"Pass an explicit output filename: python3 xlsx_to_genbank.py {xlsx_path} output.gb")
-        sys.exit(1)
-
     try:
         gb_text, warnings = convert(xlsx_path, out_path)
     except ConversionError as e:
